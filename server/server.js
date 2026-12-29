@@ -171,7 +171,7 @@ async function fetchRemoteMainSha({ force = false } = {}) {
   }
 }
 
-async function scrapeRunInternal({ query, onlyDemo = false, persistCached = false } = {}) {
+async function scrapeRunInternal({ query, onlyDemo = false } = {}) {
   const sources = await readSources({ projectRoot });
   const enabled = sources.filter((s) => s.enabled);
   const selected = onlyDemo ? enabled.filter((s) => s.kind === "demo") : enabled;
@@ -191,12 +191,10 @@ async function scrapeRunInternal({ query, onlyDemo = false, persistCached = fals
   const pwToRun = [];
   for (const item of cachedChecks) {
     if (item?.cached) {
-      const nowIso = new Date().toISOString();
       results.push({
         ...item.cached,
         cached: true,
-        cachedFromRetrievedAt: item.cached?.retrievedAt || null,
-        retrievedAt: nowIso,
+        cachedFromRetrievedAt: item.cached.retrievedAt,
       });
     } else if (item?.source?.kind === "playwright") pwToRun.push(item.source);
     else if (item?.source) httpToRun.push(item.source);
@@ -222,6 +220,7 @@ async function scrapeRunInternal({ query, onlyDemo = false, persistCached = fals
           priceEurPerTon: null,
           totalEur: null,
           error: rateLimitInfo.error,
+          lastFailure: s.lastError || null,
           rateLimited: true,
         });
       }
@@ -234,7 +233,7 @@ async function scrapeRunInternal({ query, onlyDemo = false, persistCached = fals
         if (bo) return 1;
         return 0;
       });
-      return { ok: true, query, results: sortedBlocked, meta: { needsFreshRun: true, rateLimited: true, rateLimit: rateLimitInfo } };
+      return { ok: true, query, results: await annotatePriceAnomalies({ projectRoot, results: sortedBlocked, query }), meta: { needsFreshRun: true, rateLimited: true, rateLimit: rateLimitInfo } };
     }
     await recordRun({ projectRoot }).catch(() => {});
   }
@@ -268,11 +267,12 @@ async function scrapeRunInternal({ query, onlyDemo = false, persistCached = fals
     }
   }
 
-  const enrichedResults = await annotatePriceAnomalies({ projectRoot, results }).catch(() => results);
+  const enrichedResults = await annotatePriceAnomalies({ projectRoot, results, query });
   const now = new Date().toISOString();
   const updatedSources = sources.map((s) => {
     if (!selected.some((sel) => sel.id === s.id)) return s;
     const result = enrichedResults.find((r) => String(r?.sourceId || "") === String(s.id));
+    if (result?.cached) return s;
     return {
       ...s,
       lastRunAt: now,
@@ -286,12 +286,13 @@ async function scrapeRunInternal({ query, onlyDemo = false, persistCached = fals
   const persistedItems = [];
   for (const r of enrichedResults) {
     // Only persist non-cached runs (so daily caching keeps history clean).
-    if (!persistCached && r && r.cached) continue;
+    if (r.cached) continue;
     const sourceId = String(r?.sourceId || "");
     const mode = historyModeById.get(sourceId) || "auto";
     const prepared = applyHistoryModeToResult({ ...r, query }, mode);
     if (!prepared) continue;
-    await appendHistory({ projectRoot, item: prepared });
+    const { windows, ...record } = prepared;
+    await appendHistory({ projectRoot, item: record });
     persistedItems.push(prepared);
   }
 
@@ -310,10 +311,11 @@ async function scrapeRunInternal({ query, onlyDemo = false, persistCached = fals
         const isAboveAlarm = rule.direction === "above";
         const operator = isAboveAlarm ? "≥" : "≤";
         const conditionText = isAboveAlarm ? "Preis ist auf/über den Grenzwert gestiegen" : "Preis ist auf/unter den Grenzwert gefallen";
-        const subject = `Pelletpreis-Alarm: ${item.sourceName || item.sourceId} ${operator} ${rule.thresholdEurPerTon} €/t`;
+        const condition = trig.description || `${conditionText} (${operator} ${rule.thresholdEurPerTon} €/t)`;
+        const subject = `Pelletpreis-Alarm: ${item.sourceName || item.sourceId} · ${price} €/t`;
         const text = [
           `Auslöser: ${rule.name || rule.id}`,
-          `Bedingung: ${conditionText} (${operator} ${rule.thresholdEurPerTon} €/t)`,
+          `Bedingung: ${condition}`,
           `Quelle: ${item.sourceName || item.sourceId}`,
           `Datum: ${dateKey}`,
           `Preis: ${typeof price === "number" ? `${price} €/t` : "—"}`,
@@ -335,7 +337,7 @@ async function scrapeRunInternal({ query, onlyDemo = false, persistCached = fals
           await sendAlertEmail({ subject, text });
           nextRules[idx] = { ...nextRules[idx], lastSentAt: new Date().toISOString(), lastSentPriceEurPerTon: price, lastError: null };
         } catch (err) {
-          nextRules[idx] = { ...nextRules[idx], lastError: err?.message || String(err) };
+          nextRules[idx] = { ...rule, lastError: err?.message || String(err) };
         }
       }
 
@@ -391,9 +393,7 @@ async function tryAutoDailyScrape({ force = false } = {}) {
   }
 
   try {
-    // Auto daily job should ensure that today's values appear in the history/chart,
-    // even if the underlying run uses cached values (e.g. after a restart).
-    await scrapeRunInternal({ query: normalizedQuery, onlyDemo: false, persistCached: true });
+    await scrapeRunInternal({ query: normalizedQuery });
     await writeSettings({
       projectRoot,
       settings: { ...settings, lastAutoRunDateKey: todayKey, lastAutoRunAt: new Date().toISOString(), lastAutoError: null },

@@ -44,6 +44,7 @@ function normalizeRule(input) {
     sourceId,
     thresholdEurPerTon,
     direction,
+    mode: ["drop", "low"].includes(obj.mode) ? obj.mode : "fixed",
     matchQuery,
     query: matchQuery ? query : null,
     minIntervalHours,
@@ -163,13 +164,30 @@ export function evaluateAlerts({ alerts, items, now = new Date() } = {}) {
     const item = latestBySource.get(sourceId) || null;
     if (!item) return rule;
     if (rule.matchQuery && !queryMatches(rule.query, item.query)) return rule;
-    if (!item.ok || typeof item.priceEurPerTon !== "number") return rule;
+    if (!item.ok || item.cached || item.anomaly || !Number.isFinite(item.priceEurPerTon) || item.priceEurPerTon <= 0) return rule;
 
-    const decision = shouldSendNow(rule, nowMs, item.priceEurPerTon);
+    let decision;
+    let description;
+    if (rule.mode === "fixed") {
+      decision = shouldSendNow(rule, nowMs, item.priceEurPerTon);
+    } else {
+      const drop = rule.mode === "drop";
+      const reference = item.windows?.find(entry => entry.days === (drop ? 30 : 365));
+      if (!rule.enabled || !reference || reference.count < 5) return rule;
+      const matched = drop
+        ? item.priceEurPerTon <= reference.mean * (1 - rule.thresholdEurPerTon / 100)
+        : item.priceEurPerTon < reference.low;
+      const ready = !rule.lastSentAt || nowMs - Date.parse(rule.lastSentAt) >= rule.minIntervalHours * 3600000;
+      if (!matched) return { ...rule, lastBelow: false };
+      if (!ready || (drop && rule.lastBelow && !rule.repeatWhileTriggered)) return rule;
+      description = drop ? `Mindestens ${rule.thresholdEurPerTon} % unter dem 30-Tage-Mittel (${reference.mean.toFixed(2)} €/t)`
+        : `Neues Tief gegenüber ${reference.count} Messtagen der letzten 365 Tage (${reference.low} €/t)`;
+      decision = { send: true, reason: rule.mode, setBelow: true };
+    }
     const updated = { ...rule, lastBelow: decision.setBelow ?? rule.lastBelow, lastAbove: decision.setAbove ?? rule.lastAbove };
 
     if (decision.send) {
-      results.push({ rule, item, reason: decision.reason });
+      results.push({ rule, item, description, reason: decision.reason });
     }
 
     return updated;

@@ -46,6 +46,7 @@ function observationBase(item) {
 }
 
 function expandToObservations(item) {
+  if (item?.anomaly) return [];
   const base = observationBase(item);
   if (!base.date || !base.sourceId) return [];
   if (!item?.ok) return [];
@@ -102,6 +103,15 @@ export async function getDailyHistory({ projectRoot, days = 365, groupBy = "sour
 
   const map = new Map();
   for (const item of items) {
+    if (filters.referenceQuery) {
+      const expected = filters.referenceQuery;
+      if (item.cached || item.query?.postalCode !== expected.postalCode || item.query?.product !== expected.product ||
+          Number(item.query?.quantityTons) !== Number(expected.quantityTons)) continue;
+      const options = item.query?.options || {};
+      const target = expected.options || {};
+      if (Object.keys(options).length !== Object.keys(target).length ||
+          Object.keys(target).some(key => target[key] !== options[key])) continue;
+    }
     for (const obs of expandToObservations(item)) {
       if (!obs.date) continue;
       if (cutoffKey && obs.date < cutoffKey) continue;

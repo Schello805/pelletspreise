@@ -2098,6 +2098,20 @@ textarea {
 }
 
 /* iPhone and narrow-touch layout */
+.alert-form-grid [hidden] {
+  display: none !important;
+}
+
+#priceInsight summary {
+  cursor: pointer;
+  padding: 6px 0;
+  font-weight: 600;
+}
+
+#priceInsight details {
+  overflow-wrap: anywhere;
+}
+
 @media (max-width: 600px) {
   :root {
     --pp-radius: 14px;

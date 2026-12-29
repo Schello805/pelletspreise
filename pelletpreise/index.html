@@ -176,7 +176,7 @@
 	        </div>
 
 	          <div class="overview">
-	          <div class="section-title"><span>Aktueller Überblick</span><span class="section-note">Die wichtigsten Werte zuerst</span></div>
+            <div id="priceInsight" aria-live="polite" class="mb-2 small"></div>
 	          <div class="overview-grid" id="overviewCards">
 	            <div class="overview-card muted">Starte eine Abfrage, um den Überblick zu sehen.</div>
 	          </div>
@@ -465,8 +465,10 @@
 	                  <select id="alert_direction">
 	                    <option value="below" selected>Preis ≤ Grenzwert</option>
 	                    <option value="above">Preis ≥ Grenzwert</option>
+                      <option value="drop">Unter dem 30-Tage-Mittel</option>
+                      <option value="low">Neues 365-Tage-Tief</option>
 	                  </select>
-	                  <span class="help">Preisfall oder Preisanstieg.</span>
+                    <span class="help" id="alert_mode_help"></span>
 	                </label>
 
 	                <label class="field alert-threshold-field">
@@ -524,7 +526,7 @@
 	                  <th>Name</th>
 	                  <th>Quelle</th>
 	                  <th>Richtung</th>
-	                  <th class="right">Schwellwert (€/t)</th>
+                    <th class="right">Grenzwert</th>
 	                  <th class="right">Letzte Mail</th>
 	                  <th>Status</th>
 	                  <th class="right">Aktion</th>

@@ -181,6 +181,10 @@ async function refreshScrapeStatus() {
   return data;
 }
 
+function fmtPerTon(value) {
+  return Number.isFinite(value) ? `${fmtNumber(value)} € / t` : "—";
+}
+
 function renderOverview({ query, avgResults, offerRows, meta = {} }) {
   const host = document.getElementById("overviewCards");
   if (!host) return;
@@ -204,6 +208,31 @@ function renderOverview({ query, avgResults, offerRows, meta = {} }) {
       return ap - bp;
     });
   const bestOffer = offers[0] || null;
+  const insight = $("priceInsight");
+  const source = bestOffer?.status || bestAvg;
+  const price = bestOffer?.priceEurPerTon ?? bestAvg?.priceEurPerTon;
+  const average = source?.windows?.find(entry => entry.days === 90);
+  insight.replaceChildren();
+  if (average?.count >= 5 && price === source.priceEurPerTon) {
+    const details = document.createElement("details");
+    const summary = document.createElement("summary");
+    const difference = price - average.mean;
+    const percent = Math.abs(difference / average.mean * 100);
+    const label = percent < 1 ? "Nahe am 90-Tage-Mittel" :
+      `${percent.toFixed(1).replace(".", ",")} % ${difference < 0 ? "unter" : "über"} dem 90-Tage-Mittel`;
+    summary.textContent = `${bestOffer ? "Bestes Angebot" : "Marktpreis"} · ${label}${source.cached ? " · gespeichert" : ""}`;
+    details.append(summary);
+    const note = document.createElement("div");
+    note.textContent = `${source.sourceName} · ${fmtTime(source.retrievedAt)} · gleiche Anfrage, ohne heutigen Tag`;
+    details.append(note);
+    for (const entry of source.windows) {
+      if (!entry.count) continue;
+      const line = document.createElement("div");
+      line.textContent = `${entry.days} Tage · Ø ${fmtPerTon(entry.mean)} · Tief ${fmtPerTon(entry.low)} · ${entry.count} Messpunkte`;
+      details.append(line);
+    }
+    insight.append(details);
+  }
 
   const byProvider = new Map();
   for (const o of offers) {
@@ -221,7 +250,6 @@ function renderOverview({ query, avgResults, offerRows, meta = {} }) {
     .map(([, v]) => v)
     .slice(0, 2);
 
-  const fmtPerTon = (n) => (typeof n === "number" ? `${fmtNumber(n)} € / t` : "—");
   const fmtTotal = (n) => (typeof n === "number" ? fmtMoney(n) : "—");
   const safe = (s) => escapeHtml(String(s || "—"));
   const orderLink = (url) =>
@@ -276,11 +304,26 @@ function renderResults({ query, results, meta = {} }) {
 
   const avgResults = (results || []).filter(isAverageResult);
   const offerResults = (results || []).filter((r) => !isAverageResult(r));
-  state.lastOffersRows = buildOfferRowsFromResults(offerResults);
+  state.lastOffersRows = buildOfferRowsFromResults(offerResults.filter(result => result.ok));
   const limited = meta?.rateLimited ? " · Cache/Limit aktiv" : "";
   metaEl.textContent = `PLZ ${query.postalCode} · ${fmtNumber(query.quantityTons)} t · ${mapProductLabel(query.product)} · Ø ${avgResults.length} · Angebote ${state.lastOffersRows.length}${limited}`;
 
   renderOverview({ query, avgResults, offerRows: state.lastOffersRows, meta });
+  const failed = results.filter(result => !result.ok && (result.lastFailure || !isRateLimitedResult(result)));
+  if (failed.length) {
+    const warning = document.createElement("details");
+    const summary = document.createElement("summary");
+    summary.className = "text-warning";
+    summary.textContent = `${failed.length} ${failed.length === 1 ? "Quelle prüfen" : "Quellen prüfen"} · keine Preisalarme für diese Werte`;
+    warning.append(summary);
+    for (const result of failed) {
+      const row = document.createElement("div");
+      const reason = result.lastFailure || result.error || "Kein Preis";
+      row.textContent = `${result.sourceName || result.sourceId} · ${result.anomaly ? fmtPerTon(result.priceEurPerTon) + " – " : ""}${String(reason).split("\n")[0].slice(0, 130)}`;
+      warning.append(row);
+    }
+    $("priceInsight").append(warning);
+  }
 
   if (!results.length) {
     avgBody.innerHTML = `<tr><td colspan="6" class="muted">Keine Ergebnisse (sind Quellen aktiv?).</td></tr>`;
@@ -1016,14 +1059,14 @@ function renderAlerts() {
         <td data-label="Name">${name}</td>
         <td data-label="Quelle">${escapeHtml(srcName)}</td>
         <td data-label="Richtung">
-          <select class="form-select form-select-sm alert-direction-select" data-action="direction" data-id="${escapeAttr(r.id)}">
+          ${r.mode === "low" ? "365-Tage-Tief" : r.mode === "drop" ? "Unter 30-Tage-Mittel" : `<select class="form-select form-select-sm alert-direction-select" data-action="direction" data-id="${escapeAttr(r.id)}">
             <option value="below" ${direction === "below" ? "selected" : ""}>≤ Grenzwert</option>
             <option value="above" ${direction === "above" ? "selected" : ""}>≥ Grenzwert</option>
-          </select>
+          </select>`}
         </td>
-        <td class="right" data-label="Grenzwert (€/t)">
-          <input class="form-control form-control-sm alert-threshold-input" type="number" step="0.01" min="1"
-            value="${escapeAttr(String(thr))}" data-action="threshold" data-id="${escapeAttr(r.id)}" />
+        <td class="right" data-label="Grenzwert">
+          ${r.mode === "low" ? "Automatisch" : `<input class="form-control form-control-sm alert-threshold-input" type="number" step="0.01" min="1"
+            value="${escapeAttr(String(thr))}" data-action="threshold" data-id="${escapeAttr(r.id)}" /> ${r.mode === "drop" ? "%" : "€/t"}`}
         </td>
         <td class="muted right" data-label="Letzte E-Mail">${escapeHtml(lastMail)}</td>
         <td data-label="Status">${status}</td>
@@ -1046,6 +1089,22 @@ function syncAlertDirectionUi() {
   const repeatLabel = document.getElementById("alert_repeat_label");
   const repeatHelp = document.getElementById("alert_repeat_help");
 
+  const smart = direction === "drop" || direction === "low";
+  const threshold = $("alert_threshold");
+  if (threshold.dataset.mode !== direction) threshold.value = "";
+  threshold.dataset.mode = direction;
+  threshold.closest("label").hidden = direction === "low";
+  threshold.closest("label").querySelector(".label").textContent = smart ? "Abstand (%)" : "Grenzwert (€/t)";
+  threshold.placeholder = smart ? "z. B. 5" : "z. B. 360";
+  rearmInput.closest("label").hidden = smart;
+  repeatLabel.closest("label").hidden = direction === "low";
+  $("alert_mode_help").textContent = smart ? "Ab 5 früheren Messtagen mit gleicher Anfrage." : "";
+  if (direction === "drop") {
+    thresholdHelp.textContent = "Mindestens so viel unter dem Durchschnitt.";
+    repeatLabel.textContent = "Bei anhaltendem Preisfall wiederholen";
+    repeatHelp.textContent = "Sonst erst nach Rückkehr über die Grenze.";
+    return;
+  }
   if (thresholdHelp) thresholdHelp.textContent = isAbove ? "Alarm bei Preis ≥ Grenzwert." : "Alarm bei Preis ≤ Grenzwert.";
   if (rearmLabel) rearmLabel.textContent = isAbove ? "Erneut aktiv bis (€/t)" : "Erneut aktiv ab (€/t)";
   if (rearmInput) rearmInput.placeholder = isAbove ? "z. B. 378" : "z. B. 362";
@@ -1146,8 +1205,11 @@ function setupEvents() {
     addAlertBtn.addEventListener("click", async () => {
       try {
         const sourceId = String(document.getElementById("alert_sourceId")?.value || "").trim();
-        const direction = String(document.getElementById("alert_direction")?.value || "below") === "above" ? "above" : "below";
-        const threshold = Number(document.getElementById("alert_threshold")?.value || "");
+        const choice = $("alert_direction").value;
+        const mode = ["low", "drop"].includes(choice) ? choice : "fixed";
+        const direction = choice === "above" ? "above" : "below";
+        const threshold = mode === "low" ? 1 : Number($("alert_threshold").value);
+        if (mode === "drop" && !(threshold > 0 && threshold < 100)) return toast("Bitte einen Abstand zwischen 0 und 100 % angeben.", { kind: "error" });
         const minIntervalHours = Number(document.getElementById("alert_minIntervalHours")?.value || 12);
         const rearmValue = Number(document.getElementById("alert_rearmAbove")?.value || "");
         const name = String(document.getElementById("alert_name")?.value || "").trim();
@@ -1164,6 +1226,7 @@ function setupEvents() {
           name,
           sourceId,
           direction,
+          mode,
           thresholdEurPerTon: threshold,
           minIntervalHours: Number.isFinite(minIntervalHours) ? minIntervalHours : 12,
           rearmAboveEurPerTon: direction === "below" && Number.isFinite(rearmValue) && rearmValue >= threshold ? rearmValue : threshold + 2,
@@ -1227,6 +1290,10 @@ function setupEvents() {
       if (action === "threshold" && t instanceof HTMLInputElement) {
         const n = Number(t.value);
         if (Number.isFinite(n) && n > 0) {
+          if (rules[idx].mode === "drop" && n >= 100) {
+            t.value = String(rules[idx].thresholdEurPerTon);
+            return toast("Der Abstand muss kleiner als 100 % sein.", { kind: "error" });
+          }
           rules[idx] = { ...rules[idx], thresholdEurPerTon: n };
           state.alerts = { ...state.alerts, rules };
         }
