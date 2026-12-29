@@ -4,6 +4,7 @@
 	    <meta charset="utf-8" />
 	    <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
 	    <meta name="theme-color" content="#090d18" />
+        <link rel="manifest" href="/manifest.webmanifest" />
 	    <title>Pelletpreis-Checker</title>
 	    <meta name="description" content="Lokale Webapp zum Abrufen und Vergleichen von Pelletpreisen aus verschiedenen Quellen." />
 	    <link rel="icon" href="data:image/svg+xml,<svg xmlns=%22http://www.w3.org/2000/svg%22 viewBox=%220 0 64 64%22><rect width=%2264%22 height=%2264%22 rx=%2216%22 fill=%22%230b1324%22/><path d=%22M18 42c9-1 19-8 27-23 4 17-1 29-12 29-7 0-12-2-15-6Z%22 fill=%22%235eead4%22/><path d=%22M22 43c7-8 13-13 22-19%22 stroke=%22%230b1324%22 stroke-width=%224%22 fill=%22none%22 stroke-linecap=%22round%22/></svg>" />
@@ -437,7 +438,7 @@
 	            <div>
 	              <span class="eyebrow">Benachrichtigungen</span>
 	              <h1 class="card-title">Alarme</h1>
-	              <p class="card-subtitle">Erhalte eine E-Mail, sobald eine Quelle deinen Preisgrenzwert erreicht.</p>
+	              <p class="card-subtitle">Preisalarme per Push oder E-Mail.</p>
 	            </div>
 	            <div class="right actions-inline">
 	              <span class="badge text-bg-secondary border border-secondary-subtle" id="emailConfigStatus" title="SMTP-Konfiguration">E-Mail: …</span>
@@ -446,11 +447,16 @@
 	          </div>
 
 	          <div class="alarm-create-wrap">
+                <details class="extra-tools mb-2">
+                  <summary>Push auf diesem Gerät</summary>
+                  <div class="help" id="pushHint" role="status">Verfügbarkeit wird geprüft …</div>
+                  <button type="button" class="btn btn-sm btn-outline-light mt-2" id="devicePush" hidden>Push aktivieren</button>
+                </details>
 	            <details class="card bg-transparent border-secondary-subtle alarm-create-card" open>
 	              <summary class="card-header">
 	                <div>
 	                  <div class="card-title" style="font-size: 15px;">Alarm hinzufügen</div>
-	                  <div class="card-subtitle">E-Mail bei Preisfall oder Preisanstieg – basierend auf gespeicherten Historienwerten.</div>
+	                  <div class="card-subtitle">Für neue, geprüfte Preise aus der Historie.</div>
 	                </div>
 	              </summary>
 	              <div class="grid alert-form-grid">
@@ -527,7 +533,7 @@
 	                  <th>Quelle</th>
 	                  <th>Richtung</th>
                     <th class="right">Grenzwert</th>
-	                  <th class="right">Letzte Mail</th>
+	                  <th class="right">Letzter Versand</th>
 	                  <th>Status</th>
 	                  <th class="right">Aktion</th>
 	                </tr>
@@ -644,7 +650,15 @@
 	          </details>
 
 	          <div class="chart-wrap">
-	            <canvas id="historyChart" width="1200" height="360" aria-label="Historien-Chart" role="img"></canvas>
+                <div class="chart-tools">
+                  <button id="chartOut" class="btn btn-outline-light btn-sm" aria-label="Herauszoomen">−</button>
+                  <button id="chartIn" class="btn btn-outline-light btn-sm" aria-label="Hineinzoomen">+</button>
+                  <button id="chartReset" class="btn btn-outline-light btn-sm" hidden>Gesamt</button>
+                  <label><input id="chartPrevious" type="checkbox"> Vorjahr</label>
+                </div>
+                <div id="chartNote" class="help" role="status"></div>
+	            <canvas id="historyChart" tabindex="0" width="1200" height="360" aria-label="Preisverlauf. Mit Pfeiltasten durch die Tage wechseln." role="img"></canvas>
+                <div id="chartReadout" class="small" aria-live="polite"></div>
 	          </div>
 
 	          <div class="analysis-grid">
@@ -764,6 +778,13 @@
 	              </div>
 	            </div>
 	            <div class="backup-status muted" id="backupStatus">Vor jedem Restore wird automatisch ein Sicherheitsbackup im Datenvolume angelegt.</div>
+                <details class="extra-tools">
+                  <summary>Automatische Sicherungen</summary>
+                  <label><input type="checkbox" id="dailyBackup" disabled> Täglich sichern</label>
+                  <p class="help">Gesamte Historie und Einstellungen inklusive gespeicherter API-Schlüssel im Datenvolume. Zum Wiederherstellen eine Datei herunterladen und oben einspielen.</p>
+                  <div id="dailyBackupHint" role="status" class="small"></div>
+                  <div id="dailyFiles" class="d-flex flex-wrap gap-2 mt-2"></div>
+                </details>
 	          </section>
 
 	          <div class="px-3 pb-3">

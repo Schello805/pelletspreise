@@ -97,6 +97,8 @@ Quellen, Historie, Einstellungen, Alarme und automatisch angelegte Sicherheitsba
 
 ### Backup & Restore
 
+Unter **System → Automatische Sicherungen** lässt sich eine tägliche Sicherung aktivieren. Die erste entsteht sofort, danach prüft der Server beim Start und alle zehn Minuten, ob für den Berliner Kalendertag bereits eine Datei existiert. Die letzten sieben Tagesdateien bleiben beim Abschalten erhalten. Für die Wiederherstellung eine Sicherung herunterladen und über den vorhandenen Restore einspielen. Der Sicherungsplan und die Push-Geräte bleiben auf dem jeweiligen Server. Sie werden bei einem Restore nicht ersetzt.
+
 Im Tab **System** steht der Bereich **Backup & Wiederherstellung** zur Verfügung:
 
 - Backup der letzten 30 oder 90 Tage oder eines frei wählbaren Zeitraums bis 3650 Tage
@@ -106,6 +108,16 @@ Im Tab **System** steht der Bereich **Backup & Wiederherstellung** zur Verfügun
 - Vor jedem Restore entsteht automatisch ein vollständiges Sicherheitsbackup unter `/app/server/data/backups`; die fünf neuesten Sicherheitsbackups bleiben erhalten
 
 Backup-Dateien können gespeicherte KI-API-Keys enthalten und sollten deshalb vertraulich behandelt werden. Für einen vollständigen Infrastruktur-Schutz empfiehlt sich zusätzlich ein regelmäßiges Volume-Backup auf Ebene des CapRover-Servers.
+
+### Push für Preisalarme
+
+Die App über HTTPS öffnen. Auf dem iPhone ab iOS 16.4 in Safari über Teilen zum Home-Bildschirm hinzufügen und vom neuen Symbol aus öffnen. Unter **Alarme → Push auf diesem Gerät** aktivieren und die Berechtigung erteilen. Eine Testnachricht bestätigt die Anmeldung. Das Gerät erhält alle Preisalarme dieser Installation, auch nach dem Abmelden. Bei gemeinsam genutzten Geräten vorher Push ausschalten. E-Mail bleibt optional und funktioniert parallel.
+
+Die App speichert die automatisch erzeugten VAPID-Schlüssel und Abonnements in `server/data/push.json` im persistenten Volume. Der Server benötigt ausgehenden HTTPS-Zugriff zum Push-Dienst. Für öffentlich erreichbare Installationen unbedingt `APP_PASSWORD` setzen.
+
+### Diagramm
+
+Einen Tag antippen oder mit den Pfeiltasten auswählen. Plus und Minus zoomen um die Auswahl, „Gesamt“ zeigt wieder alle Tage. „Vorjahr“ vergleicht dieselben Kalendertage pro gewählter Quelle bzw. Händler. Fehlende Werte werden nicht geschätzt. Tabelle, Statistik und Export bleiben beim ursprünglichen Zeitraum.
 
 ## Installation (Debian 13 / Proxmox LXC)
 

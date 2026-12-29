@@ -14,12 +14,16 @@ import { evaluateAlerts, patchAlerts, readAlerts, writeAlerts } from "./lib/aler
 import { getEmailConfig, sendAlertEmail } from "./lib/email.js";
 import { annotatePriceAnomalies } from "./lib/anomaly.js";
 import { createBackup, restoreBackup } from "./lib/backup.js";
+import { backupSchedule } from "./lib/scheduledBackup.js";
+import { createPushService } from "./lib/push.js";
 import { applyPlaceholders, jsonResponse, newId, normalizeQuery, parseGermanNumber, readJsonBody, textResponse } from "./lib/util.js";
 import { runSource } from "./scrape/runner.js";
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
 const projectRoot = path.resolve(__dirname, "..");
+const backups = backupSchedule(projectRoot);
+const push = createPushService(projectRoot);
 
 // Hinweis: In manchen Sandbox-Umgebungen sind nicht alle Ports erlaubt. 8000 ist meist freigeschaltet.
 const PORT = Number(process.env.PORT || 8000);
@@ -334,8 +338,13 @@ async function scrapeRunInternal({ query, onlyDemo = false } = {}) {
         if (idx < 0) continue;
 
         try {
-          await sendAlertEmail({ subject, text });
-          nextRules[idx] = { ...nextRules[idx], lastSentAt: new Date().toISOString(), lastSentPriceEurPerTon: price, lastError: null };
+          const channels = [push.notify(subject)];
+          if (getEmailConfig().ok) channels.push(sendAlertEmail({ subject, text }).then(() => true));
+          const outcomes = await Promise.allSettled(channels);
+          const failures = outcomes.filter(outcome => outcome.status === "rejected");
+          const lastError = failures.map(outcome => outcome.reason.message).join(" · ") || null;
+          if (!outcomes.some(outcome => outcome.value)) throw new Error(lastError || "Bitte Push oder E-Mail einrichten.");
+          nextRules[idx] = { ...nextRules[idx], lastSentAt: new Date().toISOString(), lastSentPriceEurPerTon: price, lastError };
         } catch (err) {
           nextRules[idx] = { ...rule, lastError: err?.message || String(err) };
         }
@@ -393,7 +402,7 @@ async function tryAutoDailyScrape({ force = false } = {}) {
   }
 
   try {
-    await scrapeRunInternal({ query: normalizedQuery });
+    await backups.exclusive(() => scrapeRunInternal({ query: normalizedQuery }));
     await writeSettings({
       projectRoot,
       settings: { ...settings, lastAutoRunDateKey: todayKey, lastAutoRunAt: new Date().toISOString(), lastAutoError: null },
@@ -483,7 +492,7 @@ function resolveFrontendPath(urlPath) {
 
 function resolveRootStaticPath(urlPath) {
   const safe = urlPath.replace(/\/+/g, "/");
-  const allow = new Set([]);
+  const allow = new Set(["/push-worker.js", "/manifest.webmanifest", "/pellet.svg"]);
   if (!allow.has(safe)) return null;
   const filename = safe.slice(1);
   return path.join(projectRoot, filename);
@@ -857,6 +866,29 @@ function filterDailyRowsBySources(rows, sourceIds) {
 }
 
 async function handleApi(req, res, url) {
+  if (req.method === "POST" && url.pathname === "/api/push") {
+    if (!req.headers["content-type"]?.startsWith("application/json")) return jsonResponse(res, 415, { error: "JSON erwartet." });
+    const { action, subscription } = await readJsonBody(req, { maxBytes: 8192 }) || {};
+    if (action === "subscribe") await push.subscribe(subscription);
+    if (action === "remove") await push.remove(subscription?.endpoint);
+    return jsonResponse(res, 200, await push.status(subscription?.endpoint));
+  }
+  if (url.pathname === "/api/backup/daily") {
+    if (req.method === "PUT") {
+      const { enabled } = await readJsonBody(req) || {};
+      if (typeof enabled !== "boolean") return jsonResponse(res, 400, { error: "Ungültige Auswahl." });
+      return jsonResponse(res, 200, await backups.configure(enabled));
+    }
+    if (req.method === "GET") {
+      const name = url.searchParams.get("file");
+      if (!name) return jsonResponse(res, 200, await backups.status());
+      const buffer = await backups.download(name);
+      if (!buffer) return jsonResponse(res, 404, { error: "Sicherung nicht gefunden." });
+      res.writeHead(200, { "content-type": "application/gzip", "cache-control": "no-store",
+        "content-disposition": `attachment; filename="${name}"` });
+      return res.end(buffer);
+    }
+  }
   if (req.method === "GET" && url.pathname === "/api/auth/status") {
     const session = getAuthenticatedSession(req);
     return jsonResponse(res, 200, {
@@ -1061,7 +1093,7 @@ async function handleApi(req, res, url) {
       diag.storage = entries;
       try {
         const backupEntries = await fs.readdir(path.join(dataDir, "backups"), { withFileTypes: true });
-        diag.backups = { safetyBackups: backupEntries.filter((entry) => entry.isFile() && entry.name.endsWith(".json.gz")).length };
+        diag.backups = { safetyBackups: backupEntries.filter((entry) => entry.isFile() && entry.name.startsWith("vor-restore-") && entry.name.endsWith(".json.gz")).length };
       } catch {
         diag.backups = { safetyBackups: 0 };
       }
@@ -1102,7 +1134,7 @@ async function handleApi(req, res, url) {
 
   if (req.method === "POST" && url.pathname === "/api/restore") {
     const buffer = await readBinaryBody(req);
-    const result = await restoreBackup({ projectRoot, buffer });
+    const result = await backups.exclusive(() => restoreBackup({ projectRoot, buffer }));
     dailyHistoryCache.clear();
     return jsonResponse(res, 200, {
       ok: true,
@@ -1410,7 +1442,7 @@ async function handleApi(req, res, url) {
     await writeSettings({ projectRoot, settings: { ...cur, lastQuery: query } }).catch(() => {});
 
     try {
-      const data = await scrapeRunInternal({ query, onlyDemo });
+      const data = await backups.exclusive(() => scrapeRunInternal({ query, onlyDemo }));
       return jsonResponse(res, 200, { ok: true, query: data.query, results: data.results, meta: data.meta || {} });
     } catch (err) {
       const status = err?.statusCode || err?.status || 500;
@@ -1570,6 +1602,9 @@ server.listen(PORT, HOST, () => {
   // Auto run: check periodically whether today's data is missing.
   // We keep this lightweight (no background work when disabled / before the minimum hour).
   const intervalMs = 10 * 60 * 1000;
+  const checkBackup = () => backups.run().catch(error => console.error("Tägliche Sicherung fehlgeschlagen", error.message));
+  checkBackup();
+  setInterval(checkBackup, intervalMs).unref();
   tryAutoDailyScrape().catch(() => {});
   setInterval(() => tryAutoDailyScrape().catch(() => {}), intervalMs).unref?.();
 });

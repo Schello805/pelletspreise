@@ -1,0 +1,9 @@
+{
+  "name": "Pelletpreis-Checker",
+  "short_name": "Pelletpreise",
+  "start_url": "/",
+  "display": "standalone",
+  "background_color": "#090d18",
+  "theme_color": "#090d18",
+  "icons": [{ "src": "/pellet.svg", "sizes": "any", "type": "image/svg+xml" }]
+}

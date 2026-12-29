@@ -549,6 +549,30 @@ textarea:focus,
   grid-column: span 12;
 }
 
+.extra-tools {
+  grid-column: 1 / -1;
+  font-size: .9rem;
+  padding: 4px 10px;
+  border: 1px solid #ffffff20;
+  border-radius: 10px;
+}
+.extra-tools summary, .extra-tools label, .chart-tools label {
+  cursor: pointer;
+  line-height: 44px;
+}
+.extra-tools label, .chart-tools label, .chart-tools {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+  margin: 0;
+}
+.chart-tools { margin-bottom: 6px; font-size: .875rem; }
+.chart-tools label { margin-left: auto; }
+.chart-tools button { min-width: 44px; }
+#chartReadout, #chartNote { overflow-wrap: anywhere; padding-block: 4px; }
+#historyChart { cursor: crosshair; }
+
 .backup-panel {
   margin: 0 16px 16px;
   padding: 14px;

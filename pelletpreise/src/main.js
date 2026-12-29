@@ -1,4 +1,5 @@
 import { apiFetch } from "./api.js";
+import { setupPush, dailyBackups } from "./device.js";
 import { applyOffersView, buildOfferRowsFromResults } from "./offers.js";
 import { refreshDailyHistory, renderDailyHistory as renderDailyHistoryImpl, updateHistoryExportLinks } from "./daily.js";
 import {
@@ -905,6 +906,7 @@ function renderSystem() {
 }
 
 async function refreshSystem() {
+  dailyBackups();
   const [diag, update, scrape] = await Promise.all([apiFetch("/api/diagnostics"), refreshUpdateStatus(), refreshScrapeStatus()]);
   state.diagnostics = diag || null;
   state.update = update || null;
@@ -1068,7 +1070,7 @@ function renderAlerts() {
           ${r.mode === "low" ? "Automatisch" : `<input class="form-control form-control-sm alert-threshold-input" type="number" step="0.01" min="1"
             value="${escapeAttr(String(thr))}" data-action="threshold" data-id="${escapeAttr(r.id)}" /> ${r.mode === "drop" ? "%" : "€/t"}`}
         </td>
-        <td class="muted right" data-label="Letzte E-Mail">${escapeHtml(lastMail)}</td>
+        <td class="muted right" data-label="Letzter Versand">${escapeHtml(lastMail)}</td>
         <td data-label="Status">${status}</td>
         <td class="right" data-label="Aktion">
           <button class="btn btn-outline-light btn-sm" type="button" data-action="saveAlert" data-id="${escapeAttr(r.id)}">Speichern</button>
@@ -1136,6 +1138,8 @@ async function saveAlertsToServer() {
 }
 
 function setupEvents() {
+  $("dailyBackup").onchange = event => dailyBackups(event.target.checked);
+  $("chartPrevious").onchange = () => refreshDailyHistory({ apiFetch, $, state, toast, renderDailyHistory });
   const postalEl = $("postalCode");
   postalEl.addEventListener("input", () => {
     const cleaned = String(postalEl.value || "").replace(/\D/g, "").slice(0, 5);
@@ -1728,6 +1732,8 @@ function setupEvents() {
 async function initialiseAuthenticatedApp({ showLogout = false } = {}) {
   if (authenticatedAppInitialized) return;
   authenticatedAppInitialized = true;
+  setupPush();
+  if (location.hash === "#alarms") document.querySelector('[data-tab="alarms"]').click();
   document.getElementById("logoutBtn").hidden = !showLogout;
   if (new URLSearchParams(window.location.search).get("updated") === "1") {
     toast("Update abgeschlossen. Willkommen zurück.", { kind: "success", timeoutMs: 4200 });

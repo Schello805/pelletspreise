@@ -58,7 +58,85 @@ function alignSeriesPoints(seriesList) {
   return { axisDates: axis, valuesByKey: byKey };
 }
 
-function drawMultiLineChart(canvas, seriesList, { unitLabel = "", title = "" } = {}) {
+function inspectChart(canvas, series, options, previous = []) {
+  const { axisDates } = alignSeriesPoints(series);
+  const readout = document.getElementById("chartReadout");
+  const note = document.getElementById("chartNote");
+  const zoomIn = document.getElementById("chartIn");
+  const zoomOut = document.getElementById("chartOut");
+  const reset = document.getElementById("chartReset");
+  const comparing = document.getElementById("chartPrevious").checked;
+  const formatDate = date => date.split("-").reverse().join(".");
+  const earlier = new Map(previous.map(entry => [entry.key, new Map(entry.items.map(row => [row.date, row]))]));
+  const lines = series.slice();
+  if (comparing) {
+    for (const entry of lines.slice()) {
+      const points = [];
+      for (const date of axisDates) {
+        const prior = String(Number(date.slice(0, 4)) - 1) + date.slice(4);
+        const value = earlier.get(entry.key)?.get(prior)?.[options.metric];
+        if (Number.isFinite(value)) points.push({ date, value });
+      }
+      if (points.length) lines.push({ ...entry, key: Symbol(), label: entry.label + " (Vorjahr)", prior: true, points });
+    }
+  }
+  let selected = -1;
+  let length = axisDates.length;
+  let start = 0;
+  function redraw() {
+    const dates = axisDates.slice(start, start + length);
+    const visible = new Set(dates);
+    const subset = lines.map(entry => ({ ...entry, points: entry.points.filter(point => visible.has(point.date)) }));
+    zoomIn.disabled = length <= 2;
+    zoomOut.disabled = length === axisDates.length;
+    reset.hidden = zoomOut.disabled;
+    note.textContent = comparing ? (subset.some(entry => entry.prior && entry.points.length)
+      ? "Gestrichelt · Vorjahr am gleichen Kalendertag" : "Keine passenden Vorjahreswerte.") : "";
+    readout.replaceChildren();
+    const geometry = drawMultiLineChart(canvas, subset, { ...options, selectedIndex: selected - start });
+    if (!geometry) {
+      canvas.onclick = canvas.onkeydown = null;
+      return;
+    }
+    if (selected < 0) readout.textContent = "Für Tagespreise ins Diagramm tippen.";
+    else {
+      const date = axisDates[selected];
+      readout.textContent = formatDate(date);
+      for (const entry of subset) {
+        const point = entry.points.find(item => item.date === date);
+        if (!Number.isFinite(point?.value)) continue;
+        const line = document.createElement("div");
+        line.style.color = entry.color;
+        line.textContent = entry.label + " · " + point.value.toLocaleString("de-DE", { minimumFractionDigits: 2, maximumFractionDigits: 2 }) + " " + options.unitLabel;
+        readout.append(line);
+      }
+    }
+    canvas.onclick = event => {
+      const rect = canvas.getBoundingClientRect();
+      const fraction = ((event.clientX - rect.left) * geometry.width / rect.width - geometry.left) / geometry.innerWidth;
+      selected = start + Math.round(Math.max(0, Math.min(1, fraction)) * (length - 1));
+      redraw();
+    };
+    canvas.onkeydown = event => {
+      if (!["ArrowLeft", "ArrowRight"].includes(event.key)) return;
+      event.preventDefault();
+      selected = selected < 0 ? start : Math.min(start + length - 1, Math.max(start, selected + (event.key === "ArrowRight" ? 1 : -1)));
+      redraw();
+    };
+  }
+  function zoom(size) {
+    const center = selected < 0 ? start + length - 1 : selected;
+    length = Math.min(axisDates.length, Math.max(2, size));
+    start = Math.max(0, Math.min(axisDates.length - length, center - Math.floor(length / 2)));
+    redraw();
+  }
+  zoomIn.onclick = () => zoom(Math.ceil(length / 2));
+  zoomOut.onclick = () => zoom(length * 2);
+  reset.onclick = () => zoom(axisDates.length);
+  redraw();
+}
+
+function drawMultiLineChart(canvas, seriesList, { unitLabel = "", title = "", selectedIndex = -1 } = {}) {
   if (!canvas) return;
   const measuredWidth = canvas.getBoundingClientRect().width || canvas.parentElement?.clientWidth || 1200;
   const w = Math.max(280, Math.round(measuredWidth));
@@ -179,7 +257,7 @@ function drawMultiLineChart(canvas, seriesList, { unitLabel = "", title = "" } =
   }
 
   // Legend (top right)
-  const legendMax = compact ? 0 : Math.min(seriesList.length, 5);
+  const legendMax = compact ? 0 : Math.min(seriesList.filter(entry => !entry.prior).length, 5);
   ctx.textAlign = "left";
   ctx.textBaseline = "top";
   ctx.font = "12px ui-sans-serif, system-ui";
@@ -187,7 +265,7 @@ function drawMultiLineChart(canvas, seriesList, { unitLabel = "", title = "" } =
   let legendY = pad.t + 6;
   for (let i = 0; i < legendMax; i += 1) {
     const s = seriesList[i];
-    const color = CHART_PALETTE[i % CHART_PALETTE.length];
+    const color = s.color;
     const label = String(s.label || s.key || "").slice(0, 38);
     ctx.fillStyle = color;
     ctx.beginPath();
@@ -205,7 +283,8 @@ function drawMultiLineChart(canvas, seriesList, { unitLabel = "", title = "" } =
     const usableCount = values.filter((v) => typeof v === "number" && Number.isFinite(v)).length;
     if (usableCount < 1) continue;
 
-    const color = CHART_PALETTE[sIdx % CHART_PALETTE.length];
+    const color = s.color;
+    ctx.setLineDash(s.prior ? [5, 5] : []);
     if (usableCount >= 2) {
       ctx.strokeStyle = color;
       ctx.lineWidth = 2;
@@ -213,7 +292,10 @@ function drawMultiLineChart(canvas, seriesList, { unitLabel = "", title = "" } =
       let started = false;
       for (let i = 0; i < values.length; i += 1) {
         const v = values[i];
-        if (!(typeof v === "number" && Number.isFinite(v))) continue;
+        if (!Number.isFinite(v)) {
+          started = false;
+          continue;
+        }
         const x = xOf(i);
         const y = yOf(v);
         if (!started) {
@@ -238,6 +320,15 @@ function drawMultiLineChart(canvas, seriesList, { unitLabel = "", title = "" } =
       ctx.fill();
     }
   }
+  ctx.setLineDash([]);
+  if (selectedIndex >= 0) {
+    ctx.strokeStyle = "#ffffff90";
+    ctx.beginPath();
+    ctx.moveTo(xOf(selectedIndex), pad.t);
+    ctx.lineTo(xOf(selectedIndex), pad.t + innerH);
+    ctx.stroke();
+  }
+  return { left: pad.l, innerWidth: innerW, width: w };
 }
 
 export function getDailyControls({ $ }) {
@@ -275,7 +366,9 @@ export async function refreshDailyHistory({ apiFetch, $, state, toast, renderDai
   const { days, groupBy, onlyOrderable, postalCode, product } = getDailyControls({ $ });
   updateHistoryExportLinks({ $, state });
   const params = new URLSearchParams();
-  params.set("days", String(days));
+  const previous = $("chartPrevious").checked;
+  const sequence = state.dailySequence = (state.dailySequence || 0) + 1;
+  params.set("days", String(previous ? days + 367 : days));
   params.set("groupBy", groupBy === "dealer" ? "dealer" : "source");
   if (onlyOrderable) params.set("onlyOrderable", "1");
   if (postalCode) params.set("postalCode", postalCode);
@@ -283,7 +376,12 @@ export async function refreshDailyHistory({ apiFetch, $, state, toast, renderDai
 
   try {
     const data = await apiFetch(`/api/history/daily?${params.toString()}`);
-    state.dailyRows = Array.isArray(data.rows) ? data.rows : [];
+    if (sequence !== state.dailySequence) return;
+    const rows = Array.isArray(data.rows) ? data.rows : [];
+    const today = new Intl.DateTimeFormat("sv-SE", { timeZone: "Europe/Berlin" }).format(new Date());
+    const cutoff = new Date(Date.parse(today) - (days - 1) * 86400000).toISOString().slice(0, 10);
+    state.dailyRows = previous ? rows.filter(row => row.date >= cutoff) : rows;
+    state.previousRows = previous ? rows : [];
     renderDailyHistory();
   } catch (e) {
     toast(e.message || "Fehler", { kind: "error" });
@@ -328,7 +426,7 @@ export function renderDailyHistory({
     if (compareHost) compareHost.innerHTML = "";
     if (compareHint) compareHint.textContent = activeFilterLabels.length ? `Keine Quellen/Händler für aktuelle Filter: ${activeFilterLabels.join(", ")}.` : "Keine Quellen/Händler im gewählten Zeitraum.";
     if (dashboardHost) dashboardHost.innerHTML = `<div class="overview-card muted">Noch keine Tageswerte für diese Auswahl.</div>`;
-    drawMultiLineChart(canvas, [], {});
+    inspectChart(canvas, [], {});
     return;
   }
 
@@ -386,11 +484,13 @@ export function renderDailyHistory({
     : [selected];
 
   const chartInput = chartSeries.map((s) => ({
+    color: CHART_PALETTE[filtered.indexOf(s) % CHART_PALETTE.length],
     key: s.key,
     label: s.label,
-    points: s.items.map((r) => ({ date: r.date, value: Number(r[metric]) })),
+    points: s.items.filter(row => Number.isFinite(row[metric])).map(row => ({ date: row.date, value: row[metric] })),
   }));
-  drawMultiLineChart(canvas, chartInput, { unitLabel, title: compareMode ? `Vergleich · ${metric === "totalEur" ? "Gesamt" : "Preis"} (${unitLabel})` : title });
+  inspectChart(canvas, chartInput, { metric, unitLabel, title: compareMode ? `Vergleich · ${metric === "totalEur" ? "Gesamt" : "Preis"} (${unitLabel})` : title },
+    buildSeriesFromDailyRows(state.previousRows, { groupBy }));
 
   // Stats
   const statsFor = (s) => {
